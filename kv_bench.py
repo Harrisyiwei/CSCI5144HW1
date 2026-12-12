@@ -2,20 +2,27 @@
 
 Usage:
   python kv_bench.py          # set phase, then get phase (read-after-write within one run)
+  python kv_bench.py --direct  # hash each key directly to ports 8001, 8002, and 8003
   python kv_bench.py set      # write only
   python kv_bench.py get      # read + verify only, e.g. after restarting the server (durability)
 """
+import argparse
 import queue
-import sys
 import threading
 import time
 
 import requests
 
+from router import HashRing
+
 BASE_URL = "http://127.0.0.1:8000/kv"
-NUM_THREADS = 3
-OPS_PER_THREAD = 100
-NUM_KEYS = NUM_THREADS * OPS_PER_THREAD   # keys per phase
+BACKEND_PORTS = (8001, 8002, 8003)
+# 
+# NUM_THREADS = 3
+# OPS_PER_THREAD = 100
+# NUM_KEYS = NUM_THREADS * OPS_PER_THREAD   # keys per phase
+DEFAULT_THREADS = 3
+NUM_KEYS = 300
 PRINT_INTERVAL = 3                        # seconds between intermediate reports
 MAX_LOGGED_PROBLEMS = 5                   # print the first few errors/mismatches, count the rest
 
@@ -42,17 +49,20 @@ def session():
     return _local.session
 
 
-def kv_store_operation(op_type, key, value):
+def kv_store_operation(op_type, key, value, ring=None):
     """Returns 'ok', 'mismatch', or 'error'. For 'get', value is the expected value."""
     try:
+        base_url = BASE_URL
+        if ring is not None:
+            base_url = f"http://127.0.0.1:{ring.owner(key)}/kv"
         if op_type == 'set':
             r = session().put(
-                f"{BASE_URL}/{key}", json={'value': value}, timeout=30
+                f"{base_url}/{key}", json={'value': value}, timeout=30
             )
             r.raise_for_status()
             return 'ok'
         if op_type == 'get':
-            r = session().get(f"{BASE_URL}/{key}", timeout=30)
+            r = session().get(f"{base_url}/{key}", timeout=30)
             r.raise_for_status()
             got = r.json().get('value')   # adjust if your server returns a different shape
             if got == value:
@@ -73,7 +83,7 @@ class PhaseStats:
         self.error = 0
 
 
-def worker(q, stats, barrier):
+def worker(q, stats, barrier, ring):
     barrier.wait()   # release all workers together
     while True:
         try:
@@ -81,7 +91,7 @@ def worker(q, stats, barrier):
         except queue.Empty:
             return
         t0 = time.perf_counter()
-        status = kv_store_operation(op, key, value)
+        status = kv_store_operation(op, key, value, ring)
         latency = time.perf_counter() - t0
         with stats.lock:
             if status == 'ok':
@@ -106,17 +116,17 @@ def monitor(stats, stop):
         last = now
 
 
-def run_phase(op_type):
+def run_phase(op_type, ring=None, num_threads=DEFAULT_THREADS):
     q = queue.Queue()
     for i in range(NUM_KEYS):
         # For 'set' this is the value to write; for 'get' it is the value we expect back.
         q.put((op_type, f"key_{i}", f"value_{i}"))
 
     stats = PhaseStats()
-    barrier = threading.Barrier(NUM_THREADS + 1)
+    barrier = threading.Barrier(num_threads + 1)
     stop = threading.Event()
-    workers = [threading.Thread(target=worker, args=(q, stats, barrier))
-               for _ in range(NUM_THREADS)]
+    workers = [threading.Thread(target=worker, args=(q, stats, barrier, ring))
+               for _ in range(num_threads)]
     mon = threading.Thread(target=monitor, args=(stats, stop), daemon=True)
 
     for t in workers:
@@ -135,29 +145,53 @@ def run_phase(op_type):
 def report(name, stats, elapsed):
     lats = sorted(stats.latencies)
     ok = len(lats)
+    failed = stats.mismatch + stats.error
+    attempts = ok + failed
+    error_rate = 100 * failed / attempts if attempts else 0.0
     avg = 1e3 * sum(lats) / ok if ok else float('nan')
     p99 = 1e3 * lats[int(0.99 * (ok - 1))] if ok else float('nan')
     print(f"{name}: ok={ok} mismatch={stats.mismatch} error={stats.error} "
-          f"time={elapsed:.2f}s throughput={ok / elapsed:.1f} ops/s "
+          f"error_rate={error_rate:.2f}% time={elapsed:.2f}s throughput={ok / elapsed:.1f} ops/s "
           f"avg={avg:.2f} ms p99={p99:.2f} ms")
     return ok
 
 
 if __name__ == '__main__':
-    phases = sys.argv[1:] or ['set', 'get']
-    if any(p not in ('set', 'get') for p in phases):
-        sys.exit("usage: python kv_bench.py [set] [get]")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--direct', action='store_true',
+                        help='route keys directly to backends on ports 8001, 8002, and 8003')
+    parser.add_argument('--threads', type=int, default=DEFAULT_THREADS,
+                        help='number of concurrent workers (default: 3)')
+    parser.add_argument('phases', nargs='*', metavar='set|get')
+    args = parser.parse_args()
+    if args.threads < 1:
+        parser.error('--threads must be at least 1')
+    phases = args.phases or ['set', 'get']
+    if any(phase not in ('set', 'get') for phase in phases):
+        parser.error('each phase must be set or get')
 
-    results = {}
+    ring = HashRing(BACKEND_PORTS) if args.direct else None
+    if args.direct:
+        print(f"Direct mode on backend ports {', '.join(map(str, BACKEND_PORTS))}")
+    else:
+        print(f"Router mode at {BASE_URL}")
+
+    results = []
     for phase in phases:
-        print(f"Running {phase} phase on {NUM_KEYS} keys with {NUM_THREADS} threads...")
-        results[phase] = run_phase(phase)
+        # print(f"Running {phase} phase on {NUM_KEYS} keys with {NUM_THREADS} threads...")
+        # stats, elapsed = run_phase(phase, ring)
+        print(f"Running {phase} phase on {NUM_KEYS} keys with {args.threads} threads...")
+        stats, elapsed = run_phase(phase, ring, num_threads=args.threads)
+        results.append((phase, stats, elapsed))
 
     print("\nFinal Results:")
-    total_ok, total_time = 0, 0.0
-    for phase, (stats, elapsed) in results.items():
+    total_ok, total_failed, total_time = 0, 0, 0.0
+    for phase, stats, elapsed in results:
         total_ok += report(phase.upper(), stats, elapsed)
+        total_failed += stats.mismatch + stats.error
         total_time += elapsed
-    # Each successful request counts once: no multiplier.
+
+    total_attempts = total_ok + total_failed
+    total_error_rate = 100 * total_failed / total_attempts if total_attempts else 0.0
     print(f"TOTAL: {total_ok} successful ops in {total_time:.2f}s "
-          f"({total_ok / total_time:.1f} ops/s)")
+          f"({total_ok / total_time:.1f} ops/s), error_rate={total_error_rate:.2f}%")

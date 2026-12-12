@@ -37,12 +37,27 @@ class Router(ThreadingHTTPServer):
 
 
 class RouterHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    disable_nagle_algorithm = True
     timeout = 10
+
+    def setup(self):
+        super().setup()
+        self.backend_connections = {}
+
+    def finish(self):
+        try:
+            super().finish()
+        finally:
+            for connection in self.backend_connections.values():
+                connection.close()
 
     def reply(self, status, content_type, body):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(body)
 
@@ -53,6 +68,7 @@ class RouterHandler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         prefix, separator, key = path.partition("/kv/")
         if prefix or not separator or not key:
+            self.close_connection = True
             self.reply_error(404, "Use /kv/<key>")
             return
 
@@ -67,16 +83,27 @@ class RouterHandler(BaseHTTPRequestHandler):
                 if len(body) != length:
                     raise ValueError
             except ValueError:
+                self.close_connection = True
                 self.reply_error(400, "Invalid request body length")
                 return
             except TimeoutError:
+                self.close_connection = True
                 self.reply_error(408, "Timed out reading request body")
                 return
             if "Content-Type" in self.headers:
                 headers["Content-Type"] = self.headers["Content-Type"]
 
+        if self.command != "PUT" and (
+            self.headers.get("Content-Length", "0") != "0" or "Transfer-Encoding" in self.headers
+        ):
+            # The router does not consume bodies on reads or deletes.
+            self.close_connection = True
+
         backend = self.server.ring.owner(unquote(key))
-        connection = HTTPConnection("127.0.0.1", backend, timeout=12)
+        connection = self.backend_connections.get(backend)
+        if connection is None:
+            connection = HTTPConnection("127.0.0.1", backend, timeout=12)
+            self.backend_connections[backend] = connection
         try:
             connection.request(self.command, path, body=body, headers=headers)
             response = connection.getresponse()
@@ -84,10 +111,9 @@ class RouterHandler(BaseHTTPRequestHandler):
             content_type = response.getheader("Content-Type", "application/json")
             payload = response.read()
         except (OSError, HTTPException):
+            connection.close()
             self.reply_error(503, f"Backend on port {backend} is unavailable")
             return
-        finally:
-            connection.close()
         self.reply(status, content_type, payload)
 
     do_GET = forward

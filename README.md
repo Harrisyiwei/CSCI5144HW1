@@ -1,4 +1,4 @@
-# Single-Server Key-Value Store
+# Distributed Key-Value Store
 
 A Python server that stores, reads, and deletes key-value pairs. It supports concurrent requests, saves data to disk, and logs operations with timestamps.
 
@@ -12,7 +12,6 @@ A Python server that stores, reads, and deletes key-value pairs. It supports con
 
 Use these filenames when saving the downloaded Python files.
 
-## Setup (macOS)
 
 ## Coding Assignment 4
 

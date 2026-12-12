@@ -5,6 +5,9 @@ Usage:
   python kv_bench.py set      # write only
   python kv_bench.py get      # read + verify only, e.g. after restarting the server (durability)
 """
+import argparse
+from collections import Counter
+from router import HashRing
 import queue
 import sys
 import threading
@@ -13,6 +16,7 @@ import time
 import requests
 
 BASE_URL = "http://127.0.0.1:8000/kv"
+RING = None
 NUM_THREADS = 3
 OPS_PER_THREAD = 100
 NUM_KEYS = NUM_THREADS * OPS_PER_THREAD   # keys per phase
@@ -44,17 +48,18 @@ def session():
 
 def kv_store_operation(op_type, key, value):
     """Returns 'ok', 'mismatch', or 'error'. For 'get', value is the expected value."""
+    base_url = BASE_URL if RING is None else f"http://127.0.0.1:{RING.owner(key)}/kv"
     try:
         if op_type == 'set':
             r = session().put(
-                f"{BASE_URL}/{key}", json={'value': value}, timeout=30
+                f"{base_url}/{key}", json={'value': value}, timeout=30
             )
             r.raise_for_status()
             return 'ok'
         if op_type == 'get':
-            r = session().get(f"{BASE_URL}/{key}", timeout=30)
+            r = session().get(f"{base_url}/{key}", timeout=30)
             r.raise_for_status()
-            got = r.json().get('value')   # adjust if your server returns a different shape
+            got = r.json().get('value')
             if got == value:
                 return 'ok'
             log_problem(f"Mismatch on get '{key}': expected {value!r}, got {got!r}")
@@ -71,6 +76,7 @@ class PhaseStats:
         self.latencies = []   # successful ops only
         self.mismatch = 0
         self.error = 0
+        self.nodes = Counter()
 
 
 def worker(q, stats, barrier):
@@ -85,6 +91,7 @@ def worker(q, stats, barrier):
         latency = time.perf_counter() - t0
         with stats.lock:
             if status == 'ok':
+                stats.nodes[RING.owner(key) if RING else 'router'] += 1
                 stats.latencies.append(latency)
             elif status == 'mismatch':
                 stats.mismatch += 1
@@ -137,27 +144,62 @@ def report(name, stats, elapsed):
     ok = len(lats)
     avg = 1e3 * sum(lats) / ok if ok else float('nan')
     p99 = 1e3 * lats[int(0.99 * (ok - 1))] if ok else float('nan')
+    error_rate = 100 * (stats.error + stats.mismatch) / (ok + stats.error + stats.mismatch)
+
     print(f"{name}: ok={ok} mismatch={stats.mismatch} error={stats.error} "
           f"time={elapsed:.2f}s throughput={ok / elapsed:.1f} ops/s "
-          f"avg={avg:.2f} ms p99={p99:.2f} ms")
+          f"avg={avg:.2f} ms p99={p99:.2f} ms error_rate={error_rate:.2f}%")
+
+    print(f"  Successful requests by node: {dict(sorted(stats.nodes.items()))}")
     return ok
 
 
 if __name__ == '__main__':
-    phases = sys.argv[1:] or ['set', 'get']
-    if any(p not in ('set', 'get') for p in phases):
-        sys.exit("usage: python kv_bench.py [set] [get]")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('phases', nargs='*', default=['set', 'get'])
+    parser.add_argument('--backends', type=int, nargs=3)
+    parser.add_argument('--threads', type=int, default=NUM_THREADS)
+    parser.add_argument('--keys', type=int, default=NUM_KEYS)
+
+    args = parser.parse_args()
+    phases = args.phases
+
+    if any(p not in ('set', 'get') for p in phases) or len(set(phases)) != len(phases):
+        parser.error('Use set and/or get once each')
+
+    if args.threads < 1 or args.keys < 1:
+        parser.error('Threads and keys must be positive')
+
+    if args.backends:
+        if len(set(args.backends)) != 3 or any(not 1 <= p <= 65535 for p in args.backends):
+            parser.error('Use three distinct valid backend ports')
+
+        RING = HashRing(args.backends)
+
+    NUM_THREADS, NUM_KEYS = args.threads, args.keys
 
     results = {}
+
     for phase in phases:
         print(f"Running {phase} phase on {NUM_KEYS} keys with {NUM_THREADS} threads...")
         results[phase] = run_phase(phase)
 
     print("\nFinal Results:")
     total_ok, total_time = 0, 0.0
+
     for phase, (stats, elapsed) in results.items():
         total_ok += report(phase.upper(), stats, elapsed)
         total_time += elapsed
+
     # Each successful request counts once: no multiplier.
     print(f"TOTAL: {total_ok} successful ops in {total_time:.2f}s "
           f"({total_ok / total_time:.1f} ops/s)")
+
+    total_attempted = NUM_KEYS * len(phases)
+    total_latency = sum(sum(stats.latencies) for stats, _ in results.values())
+    avg = 1000 * total_latency / total_ok if total_ok else float('nan')
+
+    print(f"Overall average latency: {avg:.2f} ms; "
+          f"error rate: {100 * (total_attempted - total_ok) / total_attempted:.2f}%")
+
+    sys.exit(0 if total_ok == total_attempted else 1)

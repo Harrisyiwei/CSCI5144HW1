@@ -62,10 +62,11 @@ class Store:
 
 
 class Handler(BaseHTTPRequestHandler):
-    protocol_version = 'HTTP/1.1'
-    disable_nagle_algorithm = True
-    # Keep backend connections idle longer than the router's client connections.
-    timeout = 15
+    protocol_version = "HTTP/1.1"
+    wbufsize = 8192
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(10)
 
     def log_message(self, *_):
         pass  # Structured application log below replaces default access logging.
@@ -114,11 +115,16 @@ class Handler(BaseHTTPRequestHandler):
             logging.info(json.dumps({'operation': operation, 'key': key, 'status': status}, ensure_ascii=True))
         encoded = json.dumps(payload, ensure_ascii=True).encode()
         try:
+            if status != 200:
+                self.close_connection = True
+
             self.send_response(status)
             self.send_header('Content-Type', 'application/json; charset=utf-8')
             self.send_header('Content-Length', str(len(encoded)))
-            if body_pending or self.close_connection:
+
+            if self.close_connection:
                 self.send_header('Connection', 'close')
+
             self.end_headers()
             self.wfile.write(encoded)
         except (OSError, TimeoutError):

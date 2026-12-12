@@ -2,22 +2,19 @@ import argparse
 import json
 import logging
 from logging.handlers import RotatingFileHandler
+import os
 from pathlib import Path
-import sqlite3
+import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlsplit
 
 
-def database_path(snapshot_path):
-    return snapshot_path.with_name(snapshot_path.name + '.sqlite3')
-
-
 class Store:
     def __init__(self, path):
-        path = Path(path)
-        path.parent.mkdir(parents=True, exist_ok=True)
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
         self.lock = threading.Lock()
         self.data = json.loads(self.path.read_text('utf-8')) if self.path.exists() else {}
         if not isinstance(self.data, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in self.data.items()):
@@ -44,20 +41,25 @@ class Store:
                 os.unlink(name)
 
     def execute(self, method, key, value=None):
-        with self.lock, self.db:
+        with self.lock:
             if method == 'GET':
-                row = self.db.execute('SELECT value FROM kv WHERE key = ?', (key,)).fetchone()
-                if row is not None:
-                    return 200, {'key': key, 'value': row[0].decode('utf-8', 'surrogatepass')}
+                result = (200, {'key': key, 'value': self.data[key]}) if key in self.data else (404, {'error': 'Key not found'})
             elif method == 'PUT':
-                self.db.execute(
-                    'INSERT INTO kv VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
-                    (key, value.encode('utf-8', 'surrogatepass')),
-                )
-                return 200, {'key': key, 'value': value}
-            elif self.db.execute('DELETE FROM kv WHERE key = ?', (key,)).rowcount:
-                return 200, {'key': key, 'deleted': True}
-            return 404, {'error': 'Key not found'}
+                updated = self.data.copy()
+                updated[key] = value
+                self.save(updated)
+                self.data = updated
+                result = (200, {'key': key, 'value': value})
+            else:
+                if key not in self.data:
+                    result = (404, {'error': 'Key not found'})
+                else:
+                    updated = self.data.copy()
+                    del updated[key]
+                    self.save(updated)
+                    self.data = updated
+                    result = (200, {'key': key, 'deleted': True})
+            return result
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -74,11 +76,6 @@ class Handler(BaseHTTPRequestHandler):
         key = None
         operation = 'DEL' if self.command == 'DELETE' else self.command
         status, payload = 500, {'error': 'Internal server error'}
-        body_pending = (
-            self.command == 'PUT'
-            or self.headers.get('Content-Length', '0') != '0'
-            or 'Transfer-Encoding' in self.headers
-        )
         try:
             path = urlsplit(self.path).path
             if not path.startswith('/kv/') or not path[4:]:
@@ -97,7 +94,6 @@ class Handler(BaseHTTPRequestHandler):
                     raw = self.rfile.read(length)
                     if len(raw) != length:
                         raise ValueError('Incomplete request body')
-                    body_pending = False
                     body = json.loads(raw)
                     if not isinstance(body, dict) or not isinstance(body.get('value'), str):
                         raise ValueError('PUT requires JSON: {"value": "a string"}')
@@ -107,7 +103,7 @@ class Handler(BaseHTTPRequestHandler):
             status, payload = 400, {'error': str(exc)}
         except (TimeoutError, ConnectionError):
             status, payload = 408, {'error': 'Request timed out or disconnected'}
-        except (OSError, sqlite3.Error):
+        except OSError:
             logging.exception('Storage or socket failure')
             status, payload = 500, {'error': 'Storage unavailable; operation not acknowledged'}
         finally:
@@ -127,7 +123,7 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(encoded)
         except (OSError, TimeoutError):
-            self.close_connection = True
+            pass  # Client disconnection does not crash the server.
 
     do_GET = process
     do_PUT = process
@@ -150,18 +146,14 @@ def main():
     logging.basicConfig(level=logging.INFO, handlers=[handler])
     try:
         store = Store(args.data)
-        try:
-            with ThreadingHTTPServer((args.host, args.port), Handler) as server:
-                server.store = store
-                print(f'Listening on http://{args.host}:{args.port}; Ctrl+C to stop', flush=True)
-                try:
-                    server.serve_forever()
-                except KeyboardInterrupt:
-                    pass
-        finally:
-            with store.lock:
-                store.db.close()
-    except (OSError, ValueError, sqlite3.Error) as exc:
+        with ThreadingHTTPServer((args.host, args.port), Handler) as server:
+            server.store = store
+            print(f'Listening on http://{args.host}:{args.port}; Ctrl+C to stop', flush=True)
+            try:
+                server.serve_forever()
+            except KeyboardInterrupt:
+                pass
+    except (OSError, ValueError) as exc:
         parser.exit(1, f'Cannot start server: {exc}\n')
 
 

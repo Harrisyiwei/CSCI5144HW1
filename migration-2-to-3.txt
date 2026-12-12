@@ -1,5 +1,0 @@
-Running get phase on 300 keys with 3 threads...
-
-Final Results:
-GET: ok=300 mismatch=0 error=0 time=0.53s throughput=564.5 ops/s avg=5.31 ms p99=39.69 ms
-TOTAL: 300 successful ops in 0.53s (564.5 ops/s)

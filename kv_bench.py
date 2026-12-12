@@ -2,21 +2,18 @@
 
 Usage:
   python kv_bench.py          # set phase, then get phase (read-after-write within one run)
-  python kv_bench.py --direct  # hash each key directly to ports 8001, 8002, and 8003
   python kv_bench.py set      # write only
   python kv_bench.py get      # read + verify only, e.g. after restarting the server (durability)
 """
 import argparse
 from collections import Counter
 from router import HashRing
-import argparse
 import queue
+import sys
 import threading
 import time
 
 import requests
-
-from router import HashRing
 
 BASE_URL = "http://127.0.0.1:8000/kv"
 RING = None
@@ -49,13 +46,10 @@ def session():
     return _local.session
 
 
-def kv_store_operation(op_type, key, value, ring=None):
+def kv_store_operation(op_type, key, value):
     """Returns 'ok', 'mismatch', or 'error'. For 'get', value is the expected value."""
     base_url = BASE_URL if RING is None else f"http://127.0.0.1:{RING.owner(key)}/kv"
     try:
-        base_url = BASE_URL
-        if ring is not None:
-            base_url = f"http://127.0.0.1:{ring.owner(key)}/kv"
         if op_type == 'set':
             r = session().put(
                 f"{base_url}/{key}", json={'value': value}, timeout=30
@@ -85,7 +79,7 @@ class PhaseStats:
         self.nodes = Counter()
 
 
-def worker(q, stats, barrier, ring):
+def worker(q, stats, barrier):
     barrier.wait()   # release all workers together
     while True:
         try:
@@ -93,7 +87,7 @@ def worker(q, stats, barrier, ring):
         except queue.Empty:
             return
         t0 = time.perf_counter()
-        status = kv_store_operation(op, key, value, ring)
+        status = kv_store_operation(op, key, value)
         latency = time.perf_counter() - t0
         with stats.lock:
             if status == 'ok':
@@ -119,17 +113,17 @@ def monitor(stats, stop):
         last = now
 
 
-def run_phase(op_type, ring=None, num_threads=DEFAULT_THREADS):
+def run_phase(op_type):
     q = queue.Queue()
     for i in range(NUM_KEYS):
         # For 'set' this is the value to write; for 'get' it is the value we expect back.
         q.put((op_type, f"key_{i}", f"value_{i}"))
 
     stats = PhaseStats()
-    barrier = threading.Barrier(num_threads + 1)
+    barrier = threading.Barrier(NUM_THREADS + 1)
     stop = threading.Event()
-    workers = [threading.Thread(target=worker, args=(q, stats, barrier, ring))
-               for _ in range(num_threads)]
+    workers = [threading.Thread(target=worker, args=(q, stats, barrier))
+               for _ in range(NUM_THREADS)]
     mon = threading.Thread(target=monitor, args=(stats, stop), daemon=True)
 
     for t in workers:
@@ -148,9 +142,6 @@ def run_phase(op_type, ring=None, num_threads=DEFAULT_THREADS):
 def report(name, stats, elapsed):
     lats = sorted(stats.latencies)
     ok = len(lats)
-    failed = stats.mismatch + stats.error
-    attempts = ok + failed
-    error_rate = 100 * failed / attempts if attempts else 0.0
     avg = 1e3 * sum(lats) / ok if ok else float('nan')
     p99 = 1e3 * lats[int(0.99 * (ok - 1))] if ok else float('nan')
     error_rate = 100 * (stats.error + stats.mismatch) / (ok + stats.error + stats.mismatch)
@@ -190,23 +181,19 @@ if __name__ == '__main__':
     results = {}
 
     for phase in phases:
-        # print(f"Running {phase} phase on {NUM_KEYS} keys with {NUM_THREADS} threads...")
-        # stats, elapsed = run_phase(phase, ring)
-        print(f"Running {phase} phase on {NUM_KEYS} keys with {args.threads} threads...")
-        stats, elapsed = run_phase(phase, ring, num_threads=args.threads)
-        results.append((phase, stats, elapsed))
+        print(f"Running {phase} phase on {NUM_KEYS} keys with {NUM_THREADS} threads...")
+        results[phase] = run_phase(phase)
 
     print("\nFinal Results:")
     total_ok, total_time = 0, 0.0
 
     for phase, (stats, elapsed) in results.items():
         total_ok += report(phase.upper(), stats, elapsed)
-        total_failed += stats.mismatch + stats.error
         total_time += elapsed
 
     # Each successful request counts once: no multiplier.
     print(f"TOTAL: {total_ok} successful ops in {total_time:.2f}s "
-          f"({total_ok / total_time:.1f} ops/s), error_rate={total_error_rate:.2f}%")
+          f"({total_ok / total_time:.1f} ops/s)")
 
     total_attempted = NUM_KEYS * len(phases)
     total_latency = sum(sum(stats.latencies) for stats, _ in results.values())

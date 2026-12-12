@@ -8,12 +8,10 @@ Pass the snapshot path used when starting each backend.
 import argparse
 from http.client import HTTPConnection, HTTPException
 import json
-import sqlite3
 from pathlib import Path
 from urllib.parse import quote
 
 from router import HashRing
-from server import database_path
 
 
 def snapshot_argument(text):
@@ -24,16 +22,6 @@ def snapshot_argument(text):
 
 
 def read_snapshot(path, allow_missing):
-    database = database_path(path)
-    if database.exists():
-        connection = sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True)
-        try:
-            return {
-                key: value.decode('utf-8', 'surrogatepass')
-                for key, value in connection.execute('SELECT key, value FROM kv')
-            }
-        finally:
-            connection.close()
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -124,7 +112,7 @@ def main():
 
     try:
         rebalance(old_ports, new_ports, paths)
-    except (OSError, ValueError, RuntimeError, sqlite3.Error) as error:
+    except (OSError, ValueError, RuntimeError) as error:
         parser.exit(1, f"Rebalance stopped. Keep the old backend list and retry. {error}\n")
 
 

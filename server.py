@@ -28,7 +28,14 @@ class Store:
                 json.dump(data, f, ensure_ascii=False)
                 f.flush()
                 os.fsync(f.fileno())
-            os.replace(name, self.path)
+            for attempt in range(5):
+                try:
+                    os.replace(name, self.path)
+                    break
+                except PermissionError:
+                    if attempt == 4:
+                        raise
+                    time.sleep(0.05 * (attempt + 1))
         finally:
             if os.path.exists(name):
                 os.unlink(name)

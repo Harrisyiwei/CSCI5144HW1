@@ -1,0 +1,60 @@
+Threads: 3
+Running set phase on 3000 keys with 3 threads...
+Running get phase on 3000 keys with 3 threads...
+
+Final Results:
+SET: ok=3000 mismatch=0 error=0 time=1.90s throughput=1580.8 ops/s avg=1.89 ms p99=7.45 ms error_rate=0.00%
+  Successful requests by node: {8001: 968, 8002: 948, 8003: 1084}
+GET: ok=3000 mismatch=0 error=0 time=1.05s throughput=2869.8 ops/s avg=1.04 ms p99=2.26 ms error_rate=0.00%
+  Successful requests by node: {8001: 968, 8002: 948, 8003: 1084}
+TOTAL: 6000 successful ops in 2.94s (2038.7 ops/s)
+Overall average latency: 1.47 ms; error rate: 0.00%
+
+Threads: 6
+Running set phase on 3000 keys with 6 threads...
+Running get phase on 3000 keys with 6 threads...
+
+Final Results:
+SET: ok=3000 mismatch=0 error=0 time=1.81s throughput=1655.9 ops/s avg=3.61 ms p99=20.46 ms error_rate=0.00%
+  Successful requests by node: {8001: 968, 8002: 948, 8003: 1084}
+GET: ok=3000 mismatch=0 error=0 time=1.13s throughput=2655.1 ops/s avg=2.25 ms p99=6.59 ms error_rate=0.00%
+  Successful requests by node: {8001: 968, 8002: 948, 8003: 1084}
+TOTAL: 6000 successful ops in 2.94s (2039.7 ops/s)
+Overall average latency: 2.93 ms; error rate: 0.00%
+
+Threads: 12
+Running set phase on 3000 keys with 12 threads...
+Running get phase on 3000 keys with 12 threads...
+
+Final Results:
+SET: ok=3000 mismatch=0 error=0 time=1.61s throughput=1864.9 ops/s avg=6.41 ms p99=22.17 ms error_rate=0.00%
+  Successful requests by node: {8001: 968, 8002: 948, 8003: 1084}
+GET: ok=3000 mismatch=0 error=0 time=1.04s throughput=2881.3 ops/s avg=4.15 ms p99=9.83 ms error_rate=0.00%
+  Successful requests by node: {8001: 968, 8002: 948, 8003: 1084}
+TOTAL: 6000 successful ops in 2.65s (2264.3 ops/s)
+Overall average latency: 5.28 ms; error rate: 0.00%
+
+Threads: 24
+Running set phase on 3000 keys with 24 threads...
+Running get phase on 3000 keys with 24 threads...
+
+Final Results:
+SET: ok=3000 mismatch=0 error=0 time=1.55s throughput=1933.1 ops/s avg=12.37 ms p99=46.24 ms error_rate=0.00%
+  Successful requests by node: {8001: 968, 8002: 948, 8003: 1084}
+GET: ok=3000 mismatch=0 error=0 time=1.18s throughput=2535.4 ops/s avg=9.43 ms p99=28.26 ms error_rate=0.00%
+  Successful requests by node: {8001: 968, 8002: 948, 8003: 1084}
+TOTAL: 6000 successful ops in 2.74s (2193.7 ops/s)
+Overall average latency: 10.90 ms; error rate: 0.00%
+
+Threads: 48
+Running set phase on 3000 keys with 48 threads...
+Running get phase on 3000 keys with 48 threads...
+
+Final Results:
+SET: ok=3000 mismatch=0 error=0 time=1.47s throughput=2034.4 ops/s avg=23.44 ms p99=78.11 ms error_rate=0.00%
+  Successful requests by node: {8001: 968, 8002: 948, 8003: 1084}
+GET: ok=3000 mismatch=0 error=0 time=1.03s throughput=2899.3 ops/s avg=16.45 ms p99=42.65 ms error_rate=0.00%
+  Successful requests by node: {8001: 968, 8002: 948, 8003: 1084}
+TOTAL: 6000 successful ops in 2.51s (2391.0 ops/s)
+Overall average latency: 19.95 ms; error rate: 0.00%
+

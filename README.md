@@ -270,3 +270,111 @@ __pycache__/
 data/
 logs/
 ```
+
+## Coding Assignment 4
+
+The benchmark supports direct requests to three backends using the
+consistent hash ring from Assignment 3. Each backend runs its own
+copy of `server.py` with a separate JSON snapshot and log.
+
+The server uses HTTP/1.1 to allow connections to be reused between
+requests. The original router is still supported.
+
+### Run the system
+
+From the project folder, install the benchmark dependency:
+
+```sh
+python -m pip install -r requirements.txt
+```
+
+Start each backend command in its own terminal:
+
+```sh
+python server.py --host 127.0.0.1 --port 8001 --data data/hw4/store1.json --log logs/hw4/store1.log
+python server.py --host 127.0.0.1 --port 8002 --data data/hw4/store2.json --log logs/hw4/store2.log
+python server.py --host 127.0.0.1 --port 8003 --data data/hw4/store3.json --log logs/hw4/store3.log
+```
+
+Once the backends are listening, run the benchmark in a separate
+terminal:
+
+```sh
+python kv_bench.py --backends 8001 8002 8003
+```
+
+The benchmark uses three client threads to write 300 keys and
+verify all 300 values by default. Both phases should report
+`ok=300 mismatch=0 error=0`.
+
+To use the original router, start it in a separate terminal:
+
+```sh
+python router.py --backends 8001 8002 8003
+```
+
+Then run `python kv_bench.py` without the `--backends` argument.
+
+### Benchmark different thread counts
+
+With all three backends running, run:
+
+```sh
+python kv_bench.py --backends 8001 8002 8003 --threads 3 --keys 3000
+python kv_bench.py --backends 8001 8002 8003 --threads 6 --keys 3000
+python kv_bench.py --backends 8001 8002 8003 --threads 12 --keys 3000
+python kv_bench.py --backends 8001 8002 8003 --threads 24 --keys 3000
+python kv_bench.py --backends 8001 8002 8003 --threads 48 --keys 3000
+```
+
+Each run writes 3000 keys and reads all 3000 keys back to check
+their values.
+
+| Threads | PUT (ops/s) | GET (ops/s) | Overall (ops/s) | Avg latency (ms) | Error rate |
+|---:|---:|---:|---:|---:|---:|
+| 3 | 1580.8 | 2869.8 | 2038.7 | 1.47 | 0.00% |
+| 6 | 1655.9 | 2655.1 | 2039.7 | 2.93 | 0.00% |
+| 12 | 1864.9 | 2881.3 | 2264.3 | 5.28 | 0.00% |
+| 24 | 1933.1 | 2535.4 | 2193.7 | 10.90 | 0.00% |
+| 48 | 2034.4 | 2899.3 | 2391.0 | 19.95 | 0.00% |
+
+These tests were run locally on a MacBook Air. All 30000
+operations completed with zero errors and zero mismatches.
+The highest throughput was 2391.0 ops/s with 48 threads.
+Increasing the thread count also increased average latency.
+
+In the 3000-key runs, ports 8001, 8002, and 8003 stored 968,
+948, and 1084 keys, respectively.
+
+The benchmark reports throughput, average latency, p99 latency,
+error rate, and successful requests by node. The full output
+is saved in `benchmark-results.txt`.
+
+### Backend failure
+
+During a 300-key test, stopping the backend on port 8001 resulted
+in 196 successful writes and reads per phase, with 104 errors
+per phase. The error rate was 34.67%.
+
+After restarting the backend, the full benchmark completed
+with zero errors. The other backends can continue processing
+their assigned keys during a failure, but recovering unavailable
+keys requires the failed backend, a replica, or a backup.
+
+### Files
+
+- `server.py`: the server.
+- `kv_bench.py`: tests writes and reads across the backends and measures performance.
+- `router.py`: forwards requests using consistent hashing.
+- `rebalance.py`: moves keys when the backend configuration changes.
+- `requirements.txt`: benchmark dependency.
+- `benchmark-results.txt`: benchmark output.
+- `Dockerfile`: builds the Docker image and starts the server.
+- `.dockerignore`: excludes local files from the Docker build context.
+- `.gitignore`: excludes local files from GitHub.
+- `README.md`: setup and testing instructions.
+
+### AI Assistance
+
+ChatGPT assisted with benchmark modifications, HTTP connection
+handling, testing instructions, and documentation.

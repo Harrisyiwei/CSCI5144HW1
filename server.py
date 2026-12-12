@@ -19,30 +19,29 @@ class Store:
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         self.lock = threading.Lock()
-        self.db = sqlite3.connect(database_path(path), check_same_thread=False)
-        try:
-            mode = self.db.execute('PRAGMA journal_mode=WAL').fetchone()[0]
-            if mode != 'wal':
-                raise ValueError('Could not enable SQLite WAL mode')
-            self.db.execute('PRAGMA synchronous=FULL')
-            self.initialize(path)
-        except Exception:
-            self.db.close()
-            raise
+        self.data = json.loads(self.path.read_text('utf-8')) if self.path.exists() else {}
+        if not isinstance(self.data, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in self.data.items()):
+            raise ValueError('Snapshot must be a JSON object mapping strings to strings')
 
-    def initialize(self, path):
-        with self.db:
-            self.db.execute('BEGIN IMMEDIATE')
-            exists = self.db.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='kv'"
-            ).fetchone()
-            if exists:
-                return
-            data = json.loads(path.read_text('utf-8')) if path.exists() else {}
-            if not isinstance(data, dict) or not all(isinstance(value, str) for value in data.values()):
-                raise ValueError('Snapshot must be a JSON object mapping strings to strings')
-            self.db.execute('CREATE TABLE kv (key TEXT PRIMARY KEY, value BLOB NOT NULL) WITHOUT ROWID')
-            self.db.executemany('INSERT INTO kv VALUES (?, ?)', ((key, value.encode('utf-8', 'surrogatepass')) for key, value in data.items()))
+    def save(self, data):
+        # Same-directory temporary file makes replacement atomic on local filesystems.
+        fd, name = tempfile.mkstemp(dir=self.path.parent, prefix='.snapshot-')
+        try:
+            with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                json.dump(data, f, ensure_ascii=False)
+                f.flush()
+                os.fsync(f.fileno())
+            for attempt in range(5):
+                try:
+                    os.replace(name, self.path)
+                    break
+                except PermissionError:
+                    if attempt == 4:
+                        raise
+                    time.sleep(0.05 * (attempt + 1))
+        finally:
+            if os.path.exists(name):
+                os.unlink(name)
 
     def execute(self, method, key, value=None):
         with self.lock, self.db:
